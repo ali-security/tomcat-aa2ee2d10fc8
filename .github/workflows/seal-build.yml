@@ -1,4 +1,4 @@
-# Build-and-pack only: the test suite runs on Travis (.travis.yml, one job per connector).
+# Build-and-pack, then run the unit tests relevant to the patch (NIO connector); Travis is unavailable for this fork.
 name: seal-build
 
 on:
@@ -7,7 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -40,6 +40,33 @@ jobs:
           ant -noinput package embed-jars
           mkdir -p dist
           cp output/embed/tomcat-embed-core.jar dist/tomcat-embed-core-8.5.82.jar
+      - name: Run relevant unit tests (NIO)
+        run: |
+          # Travis is unavailable for this fork, so run the tests relevant to the patch here (NIO connector).
+          # TestLargeUpload is excluded: its TLS handshake fails on the expired 8.5.82 test certificate (PKIX validity check).
+          ant -noinput -Dtest.name="org/apache/coyote/http2/Test*.java" \
+            -Dtest.exclude=org/apache/coyote/http2/TestLargeUpload.java \
+            -Dexecute.test.nio2=false -Dexecute.test.apr=false -Dtest.coverage=false \
+            test-nio test-status
+      - name: Test summary
+        if: always()
+        run: |
+          total=0; passed=0; bad=0
+          for f in output/build/logs/TEST-*.NIO.txt; do
+            [ -f "$f" ] || continue
+            line=$(grep -m1 -E '^Tests run: ' "$f")
+            run=$(echo "$line" | sed -E 's/^Tests run: ([0-9]+).*/\1/')
+            fail=$(echo "$line" | sed -E 's/.*Failures: ([0-9]+).*/\1/')
+            err=$(echo "$line" | sed -E 's/.*Errors: ([0-9]+).*/\1/')
+            skip=$(echo "$line" | sed -E 's/.*Skipped: ([0-9]+).*/\1/')
+            ok=$((run - fail - err - skip))
+            name=$(basename "$f" .NIO.txt); name=${name#TEST-}
+            echo "SUITE $name [NIO] tests=$run passed=$ok failures=$fail errors=$err skipped=$skip"
+            total=$((total + run)); passed=$((passed + ok)); bad=$((bad + fail + err))
+            if [ $((fail + err)) -gt 0 ]; then head -c 20000 "$f"; fi
+          done
+          echo "TOTAL tests=$total passed=$passed failed=$bad"
+          [ "$total" -gt 0 ] && [ "$bad" -eq 0 ]
       - uses: actions/upload-artifact@v4
         with:
           name: tomcat-embed-core
